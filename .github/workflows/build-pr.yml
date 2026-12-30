@@ -7,18 +7,52 @@ permissions:
   contents: read
 
 jobs:
+  resolve-versions:
+    name: Resolve versions
+    runs-on: ubuntu-24.04
+    outputs:
+      easytier_version: ${{ steps.versions.outputs.easytier_version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract EasyTier version from CMakeLists.txt
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          EASYTIER_VERSION="$(grep -E '^set\(EASYTIER_FFI_VER ' CMakeLists.txt | sed -E 's/.*EASYTIER_FFI_VER[[:space:]]+([^)[:space:]]+).*/\1/')"
+          if [[ -z "$EASYTIER_VERSION" ]]; then
+            echo "Failed to extract EASYTIER_FFI_VER from CMakeLists.txt" >&2
+            exit 1
+          fi
+          echo "easytier_version=$EASYTIER_VERSION" >> "$GITHUB_OUTPUT"
+
+  build-ffi:
+    name: Build EasyTier FFI
+    needs: resolve-versions
+    uses: ./.github/workflows/build-easytier-ffi.yml
+    with:
+      easytier_version: ${{ needs.resolve-versions.outputs.easytier_version }}
+
   linux-deb:
     name: Linux build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    needs:
+      - resolve-versions
+      - build-ffi
 
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
+            ffi_arch: amd64
             runner: ubuntu-24.04
             qt_arch: linux_gcc_64
           - arch: arm64
+            ffi_arch: aarch64
             runner: ubuntu-24.04-arm
             qt_arch: linux_gcc_arm64
 
@@ -26,11 +60,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-linux-${{ matrix.ffi_arch }}
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-linux
         with:
           qt_arch: ${{ matrix.qt_arch }}
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-linux-${{ matrix.ffi_arch }}.tar.gz
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -42,6 +83,9 @@ jobs:
   windows-zip:
     name: Windows build amd64
     runs-on: windows-2022
+    needs:
+      - resolve-versions
+      - build-ffi
 
     env:
       BUILD_DIR: build
@@ -52,9 +96,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-windows-amd64
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-windows
+        with:
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-windows-amd64.zip
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

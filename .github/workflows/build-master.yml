@@ -8,20 +8,59 @@ on:
   workflow_dispatch:
 
 jobs:
+  resolve-versions:
+    name: Resolve versions
+    runs-on: ubuntu-24.04
+    # 提交信息以 docs 开头时跳过构建（仅文档变更，无需产物）；手动触发时始终执行
+    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'docs') }}
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      easytier_version: ${{ steps.versions.outputs.easytier_version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract versions from CMakeLists.txt
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -E '^project\(QtEasyTier VERSION ' CMakeLists.txt | sed -E 's/.*VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          EASYTIER_VERSION="$(grep -E '^set\(EASYTIER_FFI_VER ' CMakeLists.txt | sed -E 's/.*EASYTIER_FFI_VER[[:space:]]+([^)[:space:]]+).*/\1/')"
+          if [[ -z "$VERSION" || -z "$EASYTIER_VERSION" ]]; then
+            echo "Failed to extract versions from CMakeLists.txt" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "easytier_version=$EASYTIER_VERSION" >> "$GITHUB_OUTPUT"
+          echo "QtEasyTier version: $VERSION"
+          echo "EasyTier FFI version: $EASYTIER_VERSION"
+
+  build-ffi:
+    name: Build EasyTier FFI
+    needs: resolve-versions
+    uses: ./.github/workflows/build-easytier-ffi.yml
+    with:
+      easytier_version: ${{ needs.resolve-versions.outputs.easytier_version }}
+
   linux-deb:
     name: Linux build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    # 提交信息以 docs 开头时跳过构建（仅文档变更，无需产物）；手动触发时始终执行
-    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'docs') }}
+    needs:
+      - resolve-versions
+      - build-ffi
 
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
+            ffi_arch: amd64
             runner: ubuntu-24.04
             qt_arch: linux_gcc_64
           - arch: arm64
+            ffi_arch: aarch64
             runner: ubuntu-24.04-arm
             qt_arch: linux_gcc_arm64
 
@@ -29,12 +68,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-linux-${{ matrix.ffi_arch }}
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-linux
         with:
           qt_arch: ${{ matrix.qt_arch }}
           extract_version: 'true'
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-linux-${{ matrix.ffi_arch }}.tar.gz
 
       - name: Build deb package
         working-directory: ${{ github.workspace }}/build/Output
@@ -54,8 +100,9 @@ jobs:
   windows-zip:
     name: Windows build amd64
     runs-on: windows-2022
-    # 提交信息以 docs 开头时跳过构建（仅文档变更，无需产物）；手动触发时始终执行
-    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'docs') }}
+    needs:
+      - resolve-versions
+      - build-ffi
 
     env:
       BUILD_DIR: build
@@ -66,12 +113,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-windows-amd64
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-windows
         with:
           extract_version: 'true'
           check_deploy_tools: 'true'
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-windows-amd64.zip
 
       - name: Prepare runtime files
         shell: msys2 {0}

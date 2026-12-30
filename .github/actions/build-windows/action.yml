@@ -14,6 +14,10 @@ inputs:
     description: 是否检查 windeployqt 与 qmlimportscanner 等打包工具。
     required: false
     default: 'false'
+  easytier_ffi_archive:
+    description: 预编译 EasyTier FFI 压缩包路径（非空时注入 daemon 构建，跳过远端下载）。
+    required: false
+    default: ''
 
 outputs:
   version:
@@ -68,18 +72,33 @@ runs:
     - name: Configure
       shell: msys2 {0}
       run: |
-        cmake -S . -B "${{ inputs.build_dir }}" \
-          -G Ninja \
+        CMAKE_ARGS=(
+          -S .
+          -B "${{ inputs.build_dir }}"
+          -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCLONE_DAEMON_FROM=GITHUB
+        )
+        if [ -n "${{ inputs.easytier_ffi_archive }}" ]; then
+          FFI_ARCHIVE="$(cygpath -m "${{ inputs.easytier_ffi_archive }}")"
+          CMAKE_ARGS+=("-DEASYTIER_FFI_ARCHIVE=$FFI_ARCHIVE")
+        fi
+        cmake "${CMAKE_ARGS[@]}"
 
     - name: Build
       shell: msys2 {0}
       run: |
         cmake --build "${{ inputs.build_dir }}" --parallel "$(nproc)"
 
-    - name: Run tests
+    - name: Verify daemon and run tests
       shell: msys2 {0}
       env:
         QT_QPA_PLATFORM: offscreen
       run: |
+        set -euo pipefail
+        EXPECTED_FFI_VER="$(grep -E '^set\(EASYTIER_FFI_VER ' CMakeLists.txt | sed -E 's/.*EASYTIER_FFI_VER[[:space:]]+([^)[:space:]]+).*/\1/' | tr -d '\r')"
+        DAEMON_VER="$(./"${{ inputs.build_dir }}/Output/qtet-daemon.exe" --version | tr -d '\r')"
+        echo "$DAEMON_VER"
+        echo "$DAEMON_VER" | grep -F "$EXPECTED_FFI_VER"
+        ctest --test-dir "${{ inputs.build_dir }}/et-daemon.asio/build" --output-on-failure
         ctest --test-dir "${{ inputs.build_dir }}" --output-on-failure

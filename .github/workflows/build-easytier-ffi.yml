@@ -1,0 +1,249 @@
+name: Build EasyTier FFI
+
+on:
+  workflow_call:
+    inputs:
+      easytier_version:
+        description: "EasyTier version to build (for example: 2.7.2)"
+        required: true
+        type: string
+      source_ref:
+        description: "Optional EasyTier git ref override (defaults to v<easytier_version>)"
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      easytier_version:
+        description: "EasyTier version to build (for example: 2.7.2)"
+        required: true
+        type: string
+        default: "2.7.2"
+      source_ref:
+        description: "Optional EasyTier git ref override (defaults to v<easytier_version>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  EASYTIER_REPO: https://github.com/EasyTier/EasyTier.git
+  EASYTIER_DIR: easytier-src
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-ffi:
+    name: Build EasyTier FFI (${{ matrix.artifact_name }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact_name: windows-amd64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ffi_lib: easytier_ffi.dll
+            archive_ext: zip
+
+          - artifact_name: linux-amd64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ffi_lib: libeasytier_ffi.so
+            archive_ext: tar.gz
+
+          - artifact_name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ffi_lib: libeasytier_ffi.so
+            archive_ext: tar.gz
+
+    steps:
+      - name: Resolve EasyTier ref
+        id: ref
+        run: |
+          set -euo pipefail
+          REF="${{ inputs.source_ref }}"
+          if [[ -z "$REF" ]]; then
+            REF="v${{ inputs.easytier_version }}"
+          fi
+          echo "source_ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "Resolved EasyTier ref: $REF"
+
+      - name: Restore cached EasyTier FFI archive
+        id: ffi-cache
+        uses: actions/cache@v4
+        with:
+          path: artifacts/easytier-ffi-${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+          key: easytier-ffi-${{ steps.ref.outputs.source_ref }}-${{ matrix.artifact_name }}-v1
+
+      - name: Install Linux build dependencies
+        if: ${{ runner.os == 'Linux' && steps.ffi-cache.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            clang \
+            llvm \
+            lld \
+            mold
+
+      - name: Setup protoc
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "35.1"
+          repo-token: ${{ github.token }}
+
+      - name: Verify protoc
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        run: |
+          protoc --version
+
+      - name: Clone EasyTier source
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          rm -rf "$EASYTIER_DIR"
+          git init "$EASYTIER_DIR"
+          cd "$EASYTIER_DIR"
+          git remote add origin "$EASYTIER_REPO"
+          git fetch --depth=1 origin "${{ steps.ref.outputs.source_ref }}"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+
+      - name: Read EasyTier source metadata
+        id: source-info
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        working-directory: ${{ env.EASYTIER_DIR }}
+        run: |
+          set -euo pipefail
+
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' easytier/Cargo.toml | head -n 1 | tr -d '\r')
+          if [[ -z "$VERSION" ]]; then
+            echo "Failed to read version from easytier/Cargo.toml" >&2
+            exit 1
+          fi
+
+          RUST_TOOLCHAIN="1.95"
+          if [[ -f rust-toolchain.toml ]]; then
+            DETECTED_TOOLCHAIN=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml | head -n 1 | tr -d '\r')
+            if [[ -n "$DETECTED_TOOLCHAIN" ]]; then
+              RUST_TOOLCHAIN="$DETECTED_TOOLCHAIN"
+            fi
+          fi
+
+          COMMIT=$(git rev-parse HEAD)
+
+          echo "source_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "rust_toolchain=$RUST_TOOLCHAIN" >> "$GITHUB_OUTPUT"
+
+          echo "EasyTier version: $VERSION"
+          echo "EasyTier commit: $COMMIT"
+          echo "Rust toolchain: $RUST_TOOLCHAIN"
+
+      - name: Setup Rust
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: ${{ steps.source-info.outputs.rust_toolchain }}
+          target: ${{ matrix.target }}
+          cache: false
+          rustflags: ""
+
+      - name: Build FFI cdylib
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        working-directory: ${{ env.EASYTIER_DIR }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo build \
+            --release \
+            --locked \
+            --target "$TARGET" \
+            --package easytier-ffi
+
+      - name: Package artifact
+        if: ${{ steps.ffi-cache.outputs.cache-hit != 'true' }}
+        working-directory: ${{ env.EASYTIER_DIR }}
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
+          FFI_LIB: ${{ matrix.ffi_lib }}
+          SOURCE_VERSION: ${{ steps.source-info.outputs.source_version }}
+          SOURCE_COMMIT: ${{ steps.source-info.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+
+          OUT_DIR="../artifacts/easytier-ffi-$ARTIFACT_NAME"
+          BUILD_DIR="target/$TARGET/release"
+
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          cp "$BUILD_DIR/$FFI_LIB" "$OUT_DIR/"
+
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            shopt -s nullglob
+            WINDOWS_LIB_COUNT=0
+
+            for file in \
+              "$BUILD_DIR/easytier_ffi.dll.lib" \
+              "$BUILD_DIR/easytier_ffi.lib" \
+              easytier/third_party/x86_64/*.dll \
+              easytier/third_party/x86_64/*.sys
+            do
+              if [[ -f "$file" ]]; then
+                cp "$file" "$OUT_DIR/"
+                if [[ "$file" == *.lib ]]; then
+                  WINDOWS_LIB_COUNT=$((WINDOWS_LIB_COUNT + 1))
+                fi
+              fi
+            done
+
+            if [[ "$WINDOWS_LIB_COUNT" -eq 0 ]]; then
+              echo "Windows import library was not found in $BUILD_DIR" >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "EasyTier FFI build"
+            echo "source_repo=$EASYTIER_REPO"
+            echo "source_ref=${{ steps.ref.outputs.source_ref }}"
+            echo "source_version=$SOURCE_VERSION"
+            echo "source_commit=$SOURCE_COMMIT"
+            echo "target=$TARGET"
+            echo "rustc=$(rustc --version)"
+            echo "cargo=$(cargo --version)"
+            echo "protoc=$(protoc --version)"
+          } > "$OUT_DIR/BUILD_INFO.txt"
+
+          ls -la "$OUT_DIR"
+
+          cd ../artifacts
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            rm -f "easytier-ffi-$ARTIFACT_NAME.zip"
+            if command -v 7z >/dev/null 2>&1; then
+              7z a "easytier-ffi-$ARTIFACT_NAME.zip" "easytier-ffi-$ARTIFACT_NAME"
+            else
+              pwsh -NoProfile -Command "Compress-Archive -Path 'easytier-ffi-$ARTIFACT_NAME' -DestinationPath 'easytier-ffi-$ARTIFACT_NAME.zip' -Force"
+            fi
+          else
+            rm -f "easytier-ffi-$ARTIFACT_NAME.tar.gz"
+            tar -czf "easytier-ffi-$ARTIFACT_NAME.tar.gz" "easytier-ffi-$ARTIFACT_NAME"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: easytier-ffi-${{ matrix.artifact_name }}
+          path: artifacts/easytier-ffi-${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+          if-no-files-found: error

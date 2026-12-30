@@ -83,6 +83,55 @@ else()
     endif()
 endif()
 
+if(DEFINED QTET_EASYTIER_FFI_VER AND NOT QTET_EASYTIER_FFI_VER STREQUAL "")
+    set(daemon_cmakelists "${QTET_DAEMON_SRC_DIR}/CMakeLists.txt")
+    file(READ "${daemon_cmakelists}" daemon_cmakelists_content)
+    string(REGEX REPLACE
+        "set\\(ET_FFI_VERSION[ \t]+[^)]+\\)"
+        "set(ET_FFI_VERSION ${QTET_EASYTIER_FFI_VER})"
+        daemon_cmakelists_updated
+        "${daemon_cmakelists_content}")
+    if(NOT daemon_cmakelists_updated STREQUAL daemon_cmakelists_content)
+        file(WRITE "${daemon_cmakelists}" "${daemon_cmakelists_updated}")
+        message(STATUS "Patched qtet-daemon ET_FFI_VERSION to ${QTET_EASYTIER_FFI_VER}")
+    endif()
+endif()
+
+if(DEFINED QTET_EASYTIER_FFI_ARCHIVE AND NOT QTET_EASYTIER_FFI_ARCHIVE STREQUAL "")
+    if(NOT EXISTS "${QTET_EASYTIER_FFI_ARCHIVE}")
+        message(FATAL_ERROR "EASYTIER_FFI_ARCHIVE not found: ${QTET_EASYTIER_FFI_ARCHIVE}")
+    endif()
+    if(DEFINED QTET_EASYTIER_FFI_ARCHIVE_NAME AND NOT QTET_EASYTIER_FFI_ARCHIVE_NAME STREQUAL "")
+        set(ffi_archive_name "${QTET_EASYTIER_FFI_ARCHIVE_NAME}")
+    else()
+        get_filename_component(ffi_archive_name "${QTET_EASYTIER_FFI_ARCHIVE}" NAME)
+    endif()
+    set(ffi_download_dir "${QTET_DAEMON_BUILD_DIR}/easytier_ffi")
+    set(ffi_dest_archive "${ffi_download_dir}/${ffi_archive_name}")
+    set(need_stage_ffi TRUE)
+    if(EXISTS "${ffi_dest_archive}")
+        file(SHA256 "${QTET_EASYTIER_FFI_ARCHIVE}" src_ffi_sha256)
+        file(SHA256 "${ffi_dest_archive}" dst_ffi_sha256)
+        if(src_ffi_sha256 STREQUAL dst_ffi_sha256)
+            set(need_stage_ffi FALSE)
+        endif()
+    endif()
+    if(need_stage_ffi)
+        file(REMOVE_RECURSE "${ffi_download_dir}")
+        file(MAKE_DIRECTORY "${ffi_download_dir}")
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E copy "${QTET_EASYTIER_FFI_ARCHIVE}" "${ffi_dest_archive}"
+            RESULT_VARIABLE copy_ffi_result
+        )
+        if(NOT copy_ffi_result EQUAL 0)
+            message(FATAL_ERROR "Failed to stage EasyTier FFI archive: ${QTET_EASYTIER_FFI_ARCHIVE}")
+        endif()
+        message(STATUS "Staged prebuilt EasyTier FFI archive: ${ffi_dest_archive}")
+    else()
+        message(STATUS "Reusing staged EasyTier FFI archive: ${ffi_dest_archive}")
+    endif()
+endif()
+
 set(configure_command
     "${CMAKE_COMMAND}"
     -S "${QTET_DAEMON_SRC_DIR}"
@@ -90,6 +139,9 @@ set(configure_command
     -DCMAKE_BUILD_TYPE=${QTET_DAEMON_BUILD_TYPE}
 )
 
+if(DEFINED QTET_DAEMON_DOWNLOAD_FFI_FROM_CNB AND NOT QTET_DAEMON_DOWNLOAD_FFI_FROM_CNB STREQUAL "")
+    list(APPEND configure_command "-DDOWNLOAD_FFI_FROM_CNB=${QTET_DAEMON_DOWNLOAD_FFI_FROM_CNB}")
+endif()
 if(DEFINED QTET_DAEMON_GENERATOR AND NOT QTET_DAEMON_GENERATOR STREQUAL "")
     list(APPEND configure_command -G "${QTET_DAEMON_GENERATOR}")
 endif()
@@ -114,7 +166,7 @@ if(NOT configure_result EQUAL 0)
     message(FATAL_ERROR "Failed to configure qtet-daemon")
 endif()
 
-set(build_command "${CMAKE_COMMAND}" --build "${QTET_DAEMON_BUILD_DIR}")
+set(build_command "${CMAKE_COMMAND}" --build "${QTET_DAEMON_BUILD_DIR}" --parallel)
 if(DEFINED QTET_DAEMON_BUILD_CONFIG AND NOT QTET_DAEMON_BUILD_CONFIG STREQUAL "")
     list(APPEND build_command --config "${QTET_DAEMON_BUILD_CONFIG}")
 endif()

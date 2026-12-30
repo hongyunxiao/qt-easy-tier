@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release-info.outputs.version }}
+      easytier_version: ${{ steps.release-info.outputs.easytier_version }}
       release_tag: ${{ steps.release-info.outputs.release_tag }}
       release_title: ${{ steps.release-info.outputs.release_title }}
 
@@ -40,9 +41,15 @@ jobs:
 
           VERSION="${BRANCH_NAME#v}"
           CMAKE_VERSION="$(grep -E '^project\(QtEasyTier VERSION ' CMakeLists.txt | sed -E 's/.*VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          EASYTIER_VERSION="$(grep -E '^set\(EASYTIER_FFI_VER ' CMakeLists.txt | sed -E 's/.*EASYTIER_FFI_VER[[:space:]]+([^)[:space:]]+).*/\1/')"
 
           if [[ -z "$CMAKE_VERSION" ]]; then
             echo "Failed to read project version from CMakeLists.txt" >&2
+            exit 1
+          fi
+
+          if [[ -z "$EASYTIER_VERSION" ]]; then
+            echo "Failed to read EASYTIER_FFI_VER from CMakeLists.txt" >&2
             exit 1
           fi
 
@@ -55,23 +62,34 @@ jobs:
           RELEASE_TITLE="QtEasyTier v${VERSION} (Desktop)"
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "easytier_version=$EASYTIER_VERSION" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "release_title=$RELEASE_TITLE" >> "$GITHUB_OUTPUT"
+
+  build-ffi:
+    name: Build EasyTier FFI
+    needs: release-info
+    uses: ./.github/workflows/build-easytier-ffi.yml
+    with:
+      easytier_version: ${{ needs.release-info.outputs.easytier_version }}
 
   linux-deb:
     name: Linux build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     needs:
       - release-info
+      - build-ffi
 
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
+            ffi_arch: amd64
             runner: ubuntu-24.04
             qt_arch: linux_gcc_64
           - arch: arm64
+            ffi_arch: aarch64
             runner: ubuntu-24.04-arm
             qt_arch: linux_gcc_arm64
 
@@ -79,11 +97,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-linux-${{ matrix.ffi_arch }}
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-linux
         with:
           qt_arch: ${{ matrix.qt_arch }}
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-linux-${{ matrix.ffi_arch }}.tar.gz
 
       - name: Build deb package
         working-directory: ${{ github.workspace }}/build/Output
@@ -105,6 +130,7 @@ jobs:
     runs-on: windows-2022
     needs:
       - release-info
+      - build-ffi
 
     env:
       BUILD_DIR: build
@@ -115,11 +141,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download EasyTier FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: easytier-ffi-windows-amd64
+          path: ${{ github.workspace }}/ffi
+
       - name: Build and test
         id: build
         uses: ./.github/actions/build-windows
         with:
           check_deploy_tools: 'true'
+          easytier_ffi_archive: ${{ github.workspace }}/ffi/easytier-ffi-windows-amd64.zip
 
       - name: Prepare runtime files
         shell: msys2 {0}
@@ -235,6 +268,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: 'qteasytier-*'
           path: release-assets
           merge-multiple: true
 

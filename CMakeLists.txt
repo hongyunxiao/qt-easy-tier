@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(QtEasyTier VERSION 3.3.0 LANGUAGES CXX)
-set(EASYTIER_FFI_VER 2.6.4)
+project(QtEasyTier VERSION 3.3.1 LANGUAGES CXX)
+set(EASYTIER_FFI_VER 2.7.2)
 set(QTET_DAEMON_VER 0.1.1)
 
 # 向 C++ 侧暴露版本号
@@ -24,8 +24,10 @@ set(CMAKE_AUTORCC ON)
 # 构建后端的可选参数
 option(BUILD_WITH_DAEMON "Build and collect qtet-daemon runtime" ON)
 # qtet-daemon 克隆来源：可选GITHUB和CNB，默认 GITHUB
-set(CLONE_DAEMON_FROM "CNB" CACHE STRING "Clone qtet-daemon from GITHUB or CNB")
+set(CLONE_DAEMON_FROM "GITHUB" CACHE STRING "Clone qtet-daemon from GITHUB or CNB")
 set_property(CACHE CLONE_DAEMON_FROM PROPERTY STRINGS GITHUB CNB)
+# 预编译 EasyTier FFI 压缩包路径（由 CI 或本地提供，非空时跳过远端下载）
+set(EASYTIER_FFI_ARCHIVE "" CACHE FILEPATH "Path to prebuilt EasyTier FFI archive (.zip/.tar.gz)")
 
 # DDE 桌面适配开关：开启后构建基于 DDE（Deepin v25）的前端页面
 option(BUILD_WITH_DDE "构建基于 DDE 的前端页面" OFF)
