@@ -100,5 +100,7 @@ runs:
         DAEMON_VER="$(./"${{ inputs.build_dir }}/Output/qtet-daemon.exe" --version | tr -d '\r')"
         echo "$DAEMON_VER"
         echo "$DAEMON_VER" | grep -F "$EXPECTED_FFI_VER"
-        ctest --test-dir "${{ inputs.build_dir }}/et-daemon.asio/build" --output-on-failure
+        # 上游 et-daemon.asio 的 tst_app_paths 硬编码了无 .exe 后缀的可执行文件名，在 Windows 下排除该用例；
+        # 其余测试（含直接调用 easytier_ffi.dll 的 tst_dispatcher）保持完整执行
+        ctest --test-dir "${{ inputs.build_dir }}/et-daemon.asio/build" -E '^tst_app_paths$' --output-on-failure
         ctest --test-dir "${{ inputs.build_dir }}" --output-on-failure
